@@ -1,6 +1,27 @@
 import torch
 import torch.nn as nn
 from pdb import set_trace as st 
+import torch
+import torch.nn as nn
+from copy import deepcopy
+
+
+def _is_prunable_module(m):
+    return (isinstance(m,nn.Linear) or isinstance(m,nn.Conv2d))
+
+def get_weights(model):
+    weights = []
+    for m in model.modules():
+        if _is_prunable_module(m):
+            weights.append(m.weight)
+    return weights
+
+def get_modules(model):
+    modules = []
+    for m in model.modules():
+        if _is_prunable_module(m):
+            modules.append(m)
+    return modules
 
 
 def prepare_calibration_input_opt(model, dataloader, device):
@@ -86,14 +107,21 @@ def check_sparsity(model):
         sub_params = 0
         for name in subset:
             W = subset[name].weight.data
-            count += (W==0).sum().item()
+            if W.is_meta:
+                raise RuntimeError(
+                    f"发现 Meta Tensor，无法统计稀疏度。"
+                    f"当前权重形状: {W.shape}"
+                )
+
+            count += (W == 0).sum().item()
+
             total_params += W.numel()
 
             sub_count += (W==0).sum().item()
             sub_params += W.numel()
             # print(f"layer {i}.{name} sparsity {float((W==0).sum().item())/W.numel():.6f}")
 
-        # print(f"layer {i} sparsity {float(sub_count)/sub_params:.6f}")
+        print(f"layer {i} sparsity {float(sub_count)/sub_params:.3f}")
 
     model.config.use_cache = use_cache 
     return float(count)/total_params 
@@ -109,7 +137,7 @@ def check_sparsity_mask(mask):
 
 
 
-    print(f" density {float(count)/total_params:.6f}")
+    print(f" density {float(count)/total_params:.3f}")
 
 
 
@@ -197,3 +225,32 @@ def return_given_alpha(alpha, sort_res, W_metric, tmp_metric, sum_before):
     W_mask = (W_metric <= thres)
     cur_sparsity = (W_mask==True).sum() / W_mask.numel()
     return W_mask, cur_sparsity
+
+def check_blockwise_sparsity(model):
+    """
+    复用原有find_layers，逐transformer block计算稀疏度（加权，和check_sparsity统计规则保持一致）
+    return: list[(block_idx, block_sparsity)]
+    """
+    use_cache = model.config.use_cache
+    model.config.use_cache = False
+
+    if "OPT" in model.__class__.__name__:
+        layers = model.model.decoder.layers
+    else:
+        layers = model.model.layers
+
+    block_sparsity_list = []
+    for i in range(len(layers)):
+        layer = layers[i]
+        subset = find_layers(layer)
+        sub_count = 0
+        sub_params = 0
+        for name in subset:
+            W = subset[name].weight.data
+            sub_count += (W == 0).sum().item()
+            sub_params += W.numel()
+        block_sp = float(sub_count) / sub_params
+        block_sparsity_list.append((i, block_sp))
+
+    model.config.use_cache = use_cache
+    return block_sparsity_list

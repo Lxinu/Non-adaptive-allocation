@@ -84,38 +84,122 @@ def eval_ppl_dataset(model, testenc, bs=1, device=None):
 
 
 
-def eval_zero_shot(model_name, task_list=["qqp","rte","mnli","mrpc","cola", "qnli", "stsb"], 
-        num_fewshot=0, use_accelerate=True, add_special_tokens=False):
-    from lm_eval import tasks, evaluator 
+# def eval_zero_shot(model,tokenizer, task_list=["qqp","rte","mnli","mrpc","cola", "qnli", "stsb"], 
+#         num_fewshot=0, use_accelerate=True, add_special_tokens=False):
+#     from lm_eval import tasks, evaluator 
+#     def pattern_match(patterns, source_list):
+#         task_names = set()
+#         for pattern in patterns:
+#             for matching in fnmatch.filter(source_list, pattern):
+#                 task_names.add(matching)
+#         return list(task_names)
+#     task_names = pattern_match(task_list, tasks.ALL_TASKS)
+#     model_args = f"pretrained={model},cache_dir=./llm_weights"
+
+#     if use_accelerate:
+#         model_args = f"pretrained={model},use_accelerate=True,device_map_option=\"auto\""
+#     results = evaluator.simple_evaluate(
+#         model="hf-causal-experimental",
+#         model_args=model_args,
+#         tasks=task_names,
+#         num_fewshot=num_fewshot,
+#         batch_size=None,
+#         max_batch_size=None,
+#         device=None,
+#         no_cache=True,
+#         # limit=limit,
+#         description_dict={},
+#         decontamination_ngrams_path=None,
+#         check_integrity=False,
+#         write_out=False,
+#         output_base_path=None
+#     )
+#     print("********************************")
+#     print("zero_shot evaluation results")
+#     print(evaluator.make_table(results))
+#     # st()
+#     return results 
+
+
+def eval_zero_shot(
+    model,
+    tokenizer,
+    model_path,
+    task_list=None,
+    num_fewshot=0,
+    use_accelerate=False,
+    add_special_tokens=False,
+):
+    """
+    Evaluate the in-memory DLP-pruned model.
+    The model weights are NOT reloaded.
+    """
+
+    from lm_eval import tasks, evaluator
+    import fnmatch
+
+    if task_list is None:
+        task_list = [ 
+            "boolq",
+            "rte",
+            "hellaswag",
+            "winogrande",
+            "arc_easy",
+            "arc_challenge",
+            "openbookqa",   
+        ]
+
     def pattern_match(patterns, source_list):
         task_names = set()
         for pattern in patterns:
             for matching in fnmatch.filter(source_list, pattern):
                 task_names.add(matching)
-        return list(task_names)
-    task_names = pattern_match(task_list, tasks.ALL_TASKS)
-    model_args = f"pretrained={model_name},cache_dir=./llm_weights"
+        return sorted(task_names)
 
-    if use_accelerate:
-        model_args = f"pretrained={model_name},use_accelerate=True,device_map_option=\"auto\""
+    task_names = pattern_match(task_list, tasks.ALL_TASKS)
+
+    if not task_names:
+        raise ValueError("No matching zero-shot tasks found.")
+
+    print("\n" + "=" * 60)
+    print("Starting zero-shot evaluation")
+    print("Tasks:", task_names)
+    print("Model config path:", model_path)
+    print("Using in-memory pruned model:", model.__class__.__name__)
+    print("=" * 60)
+
+    # Only the model configuration is initialized here.
+    # The actual model weights are passed through pretrained_model.
+    model_args = (
+        f"pretrained={model_path},"
+        f"use_accelerate={use_accelerate}"
+    )
+
     results = evaluator.simple_evaluate(
         model="hf-causal-experimental",
         model_args=model_args,
         tasks=task_names,
         num_fewshot=num_fewshot,
-        batch_size=None,
-        max_batch_size=None,
-        device=None,
+        batch_size=1,
+        max_batch_size=1,
+        device="cuda:0",
         no_cache=True,
-        # limit=limit,
+        limit=None,
         description_dict={},
         decontamination_ngrams_path=None,
         check_integrity=False,
         write_out=False,
-        output_base_path=None
+        output_base_path=None,
+
+        # Critical: pass the already-pruned model and tokenizer
+        pretrained_model=model,
+        tokenizer=tokenizer,
+        add_special_tokens=add_special_tokens,
     )
-    print("********************************")
-    print("zero_shot evaluation results")
+
+    print("\n" + "=" * 60)
+    print("Zero-shot evaluation results")
     print(evaluator.make_table(results))
-    # st()
-    return results 
+    print("=" * 60)
+
+    return results
